@@ -129,6 +129,44 @@ namespace ANU.IngameDebug.Console
             Application.logMessageReceivedThreaded -= LogMessageReceivedThreaded;
         }
 
+#if UNITY_EDITOR
+        // KCoreKit patch: 플레이 중 스크립트 재컴파일("Recompile And Continue Playing")로 도메인이 다시 로드되면
+        // 정적 상태(_processor, _logs, Logs, Instance, _consoleInput)와 Awake/Start에서 만든 비직렬화 상태
+        // (UILogsList._logsPool, 런타임 리스너 등)가 모두 사라지는데 Awake/Start는 다시 불리지 않아 NRE가 난다.
+        // 리로드 직후 정적 상태를 초기화하고 콘솔 오브젝트를 복제해 처음부터 다시 초기화시킨다.
+        [UnityEditor.InitializeOnLoadMethod]
+        private static void RecoverAfterDomainReload()
+        {
+            if (!UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode)
+                return;
+
+            UnityEditor.EditorApplication.delayCall += () =>
+            {
+                if (!Application.isPlaying)
+                    return;
+
+                var consoles = FindObjectsByType<DebugConsole>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+                if (consoles.Length == 0)
+                    return;
+
+                ClearStatic();
+
+                foreach (var console in consoles)
+                {
+                    var old = console.gameObject;
+                    var wasOpened = console._content.activeSelf;
+
+                    var rebuilt = Instantiate(old);
+                    rebuilt.name = old.name;
+                    DestroyImmediate(old);
+
+                    if (wasOpened && Instance == rebuilt.GetComponent<DebugConsole>())
+                        Open();
+                }
+            };
+        }
+#endif
+
         private void Awake()
         {
             if (!Application.isPlaying)
