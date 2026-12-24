@@ -15,13 +15,18 @@ namespace KCoreKit
         public Vector3 rotation;
         public Color color = Color.black;
 
+        // 리치텍스트 색 태그 안의 글자인지 여부. true 면 color 의 투명도만 화면에 반영된다.
+        public bool hasColorTag;
+
         public Tween repeatPositionTween;
         public Tween repeatScaleTween;
         public Tween repeatRotationTween;
         public Tween repeatColorTween;
+        private Sequence _repeatSequence;
 
-        public Letter(char value, PrintStyle style,Color color)
+        public Letter(char value, PrintStyle style, Color color, bool hasColorTag = false)
         {
+            this.hasColorTag = hasColorTag;
             this.color = color;
             this.value = value;
             this.style = style;
@@ -68,7 +73,11 @@ namespace KCoreKit
 
         public Sequence RepeatSequence()
         {
+            KillRepeatTween();
+
+            // repeatOffset 을 기다리는 동안 Stop 되면 반복 트윈이 뒤늦게 생기지 않도록 함께 추적한다.
             var sequence = DOTween.Sequence();
+            _repeatSequence = sequence;
             sequence.AppendInterval(style.repeatOffset);
             sequence.AppendCallback(() =>
             {
@@ -157,11 +166,13 @@ namespace KCoreKit
 
         public void KillRepeatTween()
         {
+            _repeatSequence?.Kill();
             repeatPositionTween?.Kill();
             repeatScaleTween?.Kill();
             repeatRotationTween?.Kill();
             repeatColorTween?.Kill();
 
+            _repeatSequence = null;
             repeatPositionTween = null;
             repeatScaleTween = null;
             repeatRotationTween = null;

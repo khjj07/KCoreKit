@@ -1,7 +1,4 @@
 ﻿using System;
-using System.Collections.Generic;
-using System.Text;
-using System.Text.RegularExpressions;
 using DG.Tweening;
 using TMPro;
 using UnityEngine;
@@ -12,6 +9,9 @@ namespace KCoreKit
     public class Printer : MonoBehaviour
     {
         private Letter[] _letters;
+
+        // TMP_CharacterInfo.index(원문 위치) → _letters 인덱스. 태그 위치에는 바로 앞 글자의 인덱스가 들어 있다.
+        private int[] _letterIndexBySource;
         private Sequence _appearSequence;
         private TMP_Text _textComponent;
         private bool _isPlaying;
@@ -64,18 +64,10 @@ namespace KCoreKit
                 textComponent.font = font;
             }
             
-            _letters = GenerateLetter(text);
-
-            // _letters 는 스타일 태그가 제거된 글자들이다.
-            // LateUpdate 가 characterCount 범위로 _letters 를 인덱싱하므로
-            // 원본 text 가 아니라 여기서 재조립한 문자열을 넣어야 길이가 맞는다.
-            var builder = new StringBuilder(_letters.Length);
-            foreach (var letter in _letters)
-            {
-                builder.Append(letter.value);
-            }
-
-            textComponent.text = builder.ToString();
+            var printText = PrintTextParser.Parse(text, name => PrinterManager.FindDialogStyle(name) != null);
+            _letters = GenerateLetters(printText);
+            _letterIndexBySource = GenerateLetterIndices(printText);
+            textComponent.text = printText.text;
 
             _appearSequence = GenerateAppearSequence(_letters);
         }
@@ -130,6 +122,11 @@ namespace KCoreKit
             OnGlobalSpeedChanged -= ApplyTimeScale;
         }
 
+        private void OnDestroy()
+        {
+            Stop();
+        }
+
         // 출력 도중 전역 배율(설정)이 바뀌어도 진행 중인 등장 연출에 바로 반영되도록 timeScale 로 처리한다.
         private void ApplyTimeScale()
         {
@@ -147,6 +144,7 @@ namespace KCoreKit
             if (_appearSequence != null)
             {
                 _appearSequence.Kill();
+                _appearSequence = null;
             }
 
             if (_letters != null)
@@ -174,139 +172,107 @@ namespace KCoreKit
             return sequence;
         }
 
-        public Letter[] GenerateLetter(string text)
+        private Letter[] GenerateLetters(PrintText printText)
         {
-            List<Letter> result = new List<Letter>();
-
-            // 줄바꿈(\n)을 포함하여 중첩된 태그를 완벽하게 추적하는 패턴
-            string tagPattern =
-                @"<(?<tag>\w+)>(?<value>(?:[^<>]+|<(?<Open>\w+)[^>]*>|<\/(?<-Open>\w+)>)*(?(Open)(?!)))<\/\1>" + // 1. 쌍을 이루는 태그
-                @"|" +
-                @"(?<tag>br|hr|img)\b[^>]*\/?>" + // 2. <br> 같은 단독 태그 추가 (예시)
-                @"|" +
-                @"(?<text>[^<>]+)"; // 3. 일반 텍스트
-
-            MatchCollection matches =
-                Regex.Matches(text, tagPattern, RegexOptions.Multiline, TimeSpan.FromSeconds(5.0));
-
-            foreach (Match match in matches)
+            var letters = new Letter[printText.elements.Count];
+            for (var i = 0; i < letters.Length; i++)
             {
-                // 태그 형태인 경우 (<tag>value</tag>)
-                if (match.Groups["tag"].Success)
-                {
-                    string styleName = match.Groups["tag"].Value;
-                    string value = match.Groups["value"].Value;
-
-                    PrintStyle style = PrinterManager.FindDialogStyle(styleName) ?? PrinterManager.defaultStyle;
-
-                    if (style == PrinterManager.defaultStyle)
-                    {
-                        value = match.Value;
-                    }
-
-                    foreach (var c in value)
-                    {
-                        result.Add(new Letter(c, style, textComponent.color));
-                    }
-                }
-                // 일반 텍스트인 경우
-                else if (match.Groups["text"].Success)
-                {
-                    string value = match.Groups["text"].Value;
-
-                    foreach (var c in value)
-                    {
-                        result.Add(new Letter(c, PrinterManager.defaultStyle, textComponent.color));
-                    }
-                }
+                var element = printText.elements[i];
+                var style = element.styleName != null
+                    ? PrinterManager.FindDialogStyle(element.styleName)
+                    : PrinterManager.defaultStyle;
+                letters[i] = new Letter(element.value, style, textComponent.color, element.hasColorTag);
             }
 
-            return result.ToArray();
+            return letters;
+        }
+
+        private static int[] GenerateLetterIndices(PrintText printText)
+        {
+            var indices = new int[printText.text.Length];
+            var letterIndex = 0;
+            for (var i = 0; i < indices.Length; i++)
+            {
+                while (letterIndex + 1 < printText.elements.Count && printText.elements[letterIndex + 1].index <= i)
+                {
+                    letterIndex++;
+                }
+
+                indices[i] = letterIndex;
+            }
+
+            return indices;
         }
 
         private void LateUpdate()
         {
-            if (_letters != null && textComponent.text.Length > 0)
+            if (_letters == null || _letters.Length == 0)
             {
-                textComponent.ForceMeshUpdate();
+                return;
+            }
 
-                var mesh = textComponent.mesh;
+            // 매 프레임 원본 메시를 다시 만든 뒤 글자별 연출을 얹는다.
+            textComponent.ForceMeshUpdate();
 
-                var textInfo = textComponent.textInfo;
+            var textInfo = textComponent.textInfo;
+            Color32 baseColor = textComponent.color;
 
-                Vector3[] vertices = mesh.vertices;
-
-                Color[] colors = mesh.colors;
-
-                for (int i = 0; i < textInfo.characterCount; i++)
+            for (var i = 0; i < textInfo.characterCount; i++)
+            {
+                var characterInfo = textInfo.characterInfo[i];
+                if (!characterInfo.isVisible)
                 {
-                    var characterInfo = textInfo.characterInfo[i];
-
-                    if (!characterInfo.isVisible)
-
-                    {
-                        continue;
-                    }
-
-                    var addOffsetX = (_letters[i].scale.x - 1) * i;
-                    var addOffsetY = (_letters[i].scale.y - 1) * i;
-                    Vector3 center = new Vector3(addOffsetX, addOffsetY, 0);
-
-                    float halfHeight, halfWidth;
-
-
-                    halfHeight = Vector3.Distance(vertices[characterInfo.vertexIndex],
-                        vertices[characterInfo.vertexIndex + 1]) / 2;
-
-                    halfWidth = Vector3.Distance(vertices[characterInfo.vertexIndex + 1],
-                        vertices[characterInfo.vertexIndex + 2]) / 2;
-
-
-                    for (int j = 0; j < 4; j++)
-                    {
-                        var origin = vertices[characterInfo.vertexIndex + j];
-                        center += origin;
-                    }
-
-
-                    center /= 4;
-
-                    vertices[characterInfo.vertexIndex] = center + _letters[i].position +
-                                                          Quaternion.Euler(_letters[i].rotation) *
-                                                          new Vector3(-halfWidth * _letters[i].scale.x,
-                                                              -halfHeight * _letters[i].scale.y, 0);
-
-                    vertices[characterInfo.vertexIndex + 1] = center + _letters[i].position +
-                                                              Quaternion.Euler(_letters[i].rotation) *
-                                                              new Vector3(-halfWidth * _letters[i].scale.x,
-                                                                  halfHeight * _letters[i].scale.y, 0);
-
-                    vertices[characterInfo.vertexIndex + 2] = center + _letters[i].position +
-                                                              Quaternion.Euler(_letters[i].rotation) *
-                                                              new Vector3(halfWidth * _letters[i].scale.x,
-                                                                  halfHeight * _letters[i].scale.y, 0);
-
-                    vertices[characterInfo.vertexIndex + 3] = center + _letters[i].position +
-                                                              Quaternion.Euler(_letters[i].rotation) *
-                                                              new Vector3(halfWidth * _letters[i].scale.x,
-                                                                  -halfHeight * _letters[i].scale.y, 0);
-
-                    colors[characterInfo.vertexIndex] = _letters[i].color;
-
-                    colors[characterInfo.vertexIndex + 1] = _letters[i].color;
-
-                    colors[characterInfo.vertexIndex + 2] = _letters[i].color;
-
-                    colors[characterInfo.vertexIndex + 3] = _letters[i].color;
-
-                    int matIndex = PrinterManager.GetStyleIndex(_letters[i].style);
-                    textInfo.characterInfo[i].fontAsset = _letters[i].style.font;
-                    textInfo.characterInfo[i].materialReferenceIndex = matIndex;
+                    continue;
                 }
 
-                mesh.colors = colors;
-                mesh.vertices = vertices;
-                textComponent.canvasRenderer.SetMesh(mesh);
+                var sourceIndex = Mathf.Clamp(characterInfo.index, 0, _letterIndexBySource.Length - 1);
+                var letter = _letters[_letterIndexBySource[sourceIndex]];
+
+                // 스프라이트처럼 다른 머티리얼을 쓰는 글자는 별도 메시에 들어 있다.
+                var meshInfo = textInfo.meshInfo[characterInfo.materialReferenceIndex];
+                ApplyTransform(meshInfo.vertices, characterInfo.vertexIndex, letter, i);
+                ApplyColor(meshInfo.colors32, characterInfo, letter, baseColor);
+            }
+
+            textComponent.UpdateVertexData(TMP_VertexDataUpdateFlags.Vertices | TMP_VertexDataUpdateFlags.Colors32);
+        }
+
+        private static void ApplyTransform(Vector3[] vertices, int vertexIndex, Letter letter, int characterIndex)
+        {
+            var halfHeight = Vector3.Distance(vertices[vertexIndex], vertices[vertexIndex + 1]) / 2;
+            var halfWidth = Vector3.Distance(vertices[vertexIndex + 1], vertices[vertexIndex + 2]) / 2;
+
+            var center = new Vector3((letter.scale.x - 1) * characterIndex, (letter.scale.y - 1) * characterIndex, 0);
+            for (var i = 0; i < 4; i++)
+            {
+                center += vertices[vertexIndex + i];
+            }
+
+            center = center / 4 + letter.position;
+
+            var rotation = Quaternion.Euler(letter.rotation);
+            var x = halfWidth * letter.scale.x;
+            var y = halfHeight * letter.scale.y;
+            vertices[vertexIndex] = center + rotation * new Vector3(-x, -y, 0);
+            vertices[vertexIndex + 1] = center + rotation * new Vector3(-x, y, 0);
+            vertices[vertexIndex + 2] = center + rotation * new Vector3(x, y, 0);
+            vertices[vertexIndex + 3] = center + rotation * new Vector3(x, -y, 0);
+        }
+
+        // 일반 글자는 스타일 색을 쓰고, 색 태그 안의 글자와 스프라이트는 TMP 가 정한 색에 연출의 투명도만 곱한다.
+        private static void ApplyColor(Color32[] colors, TMP_CharacterInfo characterInfo, Letter letter, Color32 baseColor)
+        {
+            var keepsOwnColor = letter.hasColorTag || characterInfo.elementType == TMP_TextElementType.Sprite;
+
+            // <alpha>, <color=#RRGGBBAA> 로 지정한 투명도. 지정하지 않았으면 컴포넌트 색의 알파와 같다.
+            var tagAlpha = characterInfo.color.a == baseColor.a ? 1f : characterInfo.color.a / 255f;
+            var alpha = (byte)Mathf.RoundToInt(Mathf.Clamp01(letter.color.a * tagAlpha) * 255f);
+
+            for (var i = 0; i < 4; i++)
+            {
+                var color = keepsOwnColor ? colors[characterInfo.vertexIndex + i] : (Color32)letter.color;
+                color.a = alpha;
+                colors[characterInfo.vertexIndex + i] = color;
             }
         }
 
