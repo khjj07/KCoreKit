@@ -16,6 +16,9 @@ namespace KCoreKit
 
     public class LocalizationManager : Singleton<LocalizationManager>
     {
+        // 폰트나 번역이 아직 없는 언어에서 대신 보여줄 언어.
+        private const Language FallbackLanguage = Language.EN;
+
         [SerializeField] private Language defaultLanguage = Language.EN;
 
         private static Language _language;
@@ -48,7 +51,20 @@ namespace KCoreKit
         public static void SetLanguage(Language language)
         {
             _language = language;
-            onChange?.Invoke();
+            if (onChange == null) return;
+
+            // 구독자 하나가 예외를 던져도 나머지 텍스트 갱신과 호출부(설정 저장 등)가 중단되지 않게 한다.
+            foreach (var subscriber in onChange.GetInvocationList())
+            {
+                try
+                {
+                    ((Action)subscriber).Invoke();
+                }
+                catch (Exception e)
+                {
+                    Debug.LogException(e);
+                }
+            }
         }
 
         public static Language GetLanguage()
@@ -66,12 +82,24 @@ namespace KCoreKit
                 return key;
             }
 
-            return row.Get(_language);
+            var text = row.Get(_language);
+            return string.IsNullOrEmpty(text) ? row.Get(FallbackLanguage) : text;
         }
 
         public static TMP_FontAsset GetFontAsset(int index)
         {
-            return _fontDataTableRows.Find(x => x.language == _language.ToString() && x.index == index).fontAsset;
+            var row = FindFontRow(_language, index);
+            if (row == null || !row.fontAsset)
+            {
+                row = FindFontRow(FallbackLanguage, index);
+            }
+
+            return row.fontAsset;
+        }
+
+        private static LocalizedFontDataTableRow FindFontRow(Language language, int index)
+        {
+            return _fontDataTableRows.Find(x => x.language == language.ToString() && x.index == index);
         }
 
         public static Sprite GetLocalizedSprite(string key)

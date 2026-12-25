@@ -47,7 +47,10 @@ namespace KCoreKit
             {
                 component.options.Add(new TMP_Dropdown.OptionData(element.text));
             }
-            
+
+            // options 에 직접 Add 하면 표시 문구가 갱신되지 않는다. 이후 같은 값(0)을 SetValueWithoutNotify 로
+            // 넣어도 TMP_Dropdown 이 무시하므로, 여기서 갱신하지 않으면 빈칸으로 남는다.
+            component.RefreshShownValue();
         }
     }
 }
